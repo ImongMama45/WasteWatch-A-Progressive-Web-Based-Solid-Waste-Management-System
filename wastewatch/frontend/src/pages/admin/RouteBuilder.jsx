@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import DashboardLayout from '../../components/DashboardLayout'
+import ForecastRouteDraft from './ForecastRouteDraft'
 import { useTrucks } from '../../hooks/useTrucks'
 import { useUsers } from '../../hooks/useUsers'
 import { useDumpsites } from '../../hooks/useDumpsites'
@@ -155,6 +156,14 @@ const IcoStar = p => <Ico {...p} d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12
 const IcoSave = p => <Ico {...p} d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z M17 21v-8H7v8 M7 3v5h8" />
 
 export default function RouteBuilder() {
+  const { state, key } = useLocation()
+  if (state?.forecastDraft) return <DashboardLayout>
+    <ForecastRouteDraft key={key} input={state.forecastDraft} decode={decodePolyline} />
+  </DashboardLayout>
+  return <ScheduleBuilder />
+}
+
+function ScheduleBuilder() {
   const mapRef = useRef(null)
   const mapInst = useRef(null)
   const layersRef = useRef([])

@@ -1,33 +1,27 @@
-/**
- * AnalyticsTabs.jsx — Role-aware analytics command center at /analytics
- * -----------------------------------------------------------------------
- * Layout fixes (v2):
- *   - ac-header margin bleed now matches .page padding at every breakpoint
- *   - ac-filters wrapped in a scroll container on mobile (no overflow)
- *   - ac-content padding-top reduced to prevent double-gap with header
- *   - selectedBarangay / selectedPeriod / selectedRoute filter state
- *     passed down to GlobalInsights (unchanged logic)
- */
-
-import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { lazy, Suspense, useState, useEffect, useRef } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import DashboardLayout from '../../components/DashboardLayout'
 import { useAuth } from '../../context/AuthContext'
 import GlobalInsights from './GlobalInsights'
-import PerformanceAnalytics from './PerformanceAnalytics'
+import { useLiveAnalytics } from './useLiveAnalytics'
 import '../../styles/pages/AnalyticsCenter.css'
 import api from '../../api/client'
 
-import { Zap, LayoutDashboard, LineChart, Download, Globe, Gauge, Shield, Flame, RefreshCw, Calendar, Users, Building2, Flag, CheckCircle2, Truck } from 'lucide-react'
+import { ChevronDown, SlidersHorizontal, Zap, LayoutDashboard, LineChart, Download, Globe, Gauge, Shield, Flame, RefreshCw, Calendar, TrendingUp, Users, Building2, Flag, CheckCircle2, Truck } from 'lucide-react'
 import { StatCardSkeleton, TableSkeleton } from '../../components/ui/Skeleton'
 
 
 
 // ─── Tab registry ─────────────────────────────────────────────────────────────
+const PerformancePanel = lazy(() => import('./PerformanceAnalytics').then(module => ({ default: module.PerformancePanel })))
+
+const ForecastsPanel = lazy(() => import('./ForecastsPanel'))
+
 const ALL_TABS = [
-  { key: 'global', label: 'Global Insights', icon: Globe, roles: ['citizen', 'watcher', 'driver', 'brgy_official', 'admin'] },
+  { key: 'global', label: 'Overview', icon: Globe, roles: ['citizen', 'watcher', 'driver', 'brgy_official', 'admin'] },
   { key: 'perf', label: 'Performance', icon: Gauge, roles: ['driver', 'admin'] },
-  { key: 'admin', label: 'Admin Controls', icon: Shield, roles: ['admin'] },
+  { key: 'forecasts', label: 'Forecasts', icon: TrendingUp, roles: ['citizen', 'watcher', 'driver', 'brgy_official', 'admin'] },
+  { key: 'admin', label: 'Administration', icon: Shield, roles: ['admin'] },
 ]
 
 function buildTabs(role) {
@@ -137,13 +131,49 @@ function AdminControls() {
 }
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
+const shortFilterDate = new Intl.DateTimeFormat('en-PH', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+const datedFilterDate = new Intl.DateTimeFormat('en-PH', { month: 'short', day: 'numeric', year: '2-digit', timeZone: 'UTC' })
+
+function formatFilterRange(from, to, today) {
+  if (!from || !to) return 'Choose dates'
+  const formatter = [from, to].some(date => date.slice(0, 4) !== today.slice(0, 4))
+    ? datedFilterDate
+    : shortFilterDate
+  const start = formatter.format(new Date(from))
+  return from === to ? start : `${start} – ${formatter.format(new Date(to))}`
+}
+
 export default function AnalyticsTabs() {
   const { user, barangays } = useAuth()
   const role = user?.role?.toLowerCase() || 'citizen'
-  const navigate = useNavigate()
 
   const tabs = buildTabs(role)
-  const [active, setActive] = useState(tabs[0]?.key || 'global')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const requestedTab = searchParams.get('tab')
+  function setActive(tab) {
+    setSearchParams(current => {
+      const next = new URLSearchParams(current)
+      if (tab === 'global') next.delete('tab')
+      else next.set('tab', tab)
+      return next
+    })
+  }
+  const [filtersExpanded, setFiltersExpanded] = useState(false)
+  const filterDisclosureRef = useRef(null)
+  const filterToggleRef = useRef(null)
+
+  useEffect(() => {
+    if (!filtersExpanded) return
+
+    function dismissOnOutsidePress(event) {
+      if (!filterDisclosureRef.current?.contains(event.target)) setFiltersExpanded(false)
+    }
+
+    document.addEventListener('pointerdown', dismissOnOutsidePress)
+    return () => document.removeEventListener('pointerdown', dismissOnOutsidePress)
+  }, [filtersExpanded])
+
+  const active = tabs.some(tab => tab.key === requestedTab) ? requestedTab : 'global'
 
   // ── Filter state ───────────────────────────────────────────────────────────
   // Default: Admin = All Barangays, Others = User's Barangay ID
@@ -167,8 +197,25 @@ export default function AnalyticsTabs() {
     setDateTo(today)
   }
 
+  const showForecastDemo = import.meta.env.DEV && active === 'forecasts' && searchParams.get('demo') === '1'
+  function toggleForecastDemo() {
+    setSearchParams(current => {
+      const next = new URLSearchParams(current)
+      if (showForecastDemo) next.delete('demo')
+      else next.set('demo', '1')
+      return next
+    })
+  }
+
+  const showHistoricalFilters = active === 'global' || active === 'perf'
   const canPickBarangay = ['admin', 'watcher', 'driver'].includes(role)
-  const effectiveBarangay = canPickBarangay ? selectedBarangay : String(user?.barangay ?? '')
+  const effectiveBarangay = String((canPickBarangay ? selectedBarangay : user?.barangay) ?? 'all')
+  const validDates = Boolean(dateFrom && dateTo && dateFrom <= dateTo && dateTo <= todayStr)
+  const analytics = useLiveAnalytics({
+    selectedBarangay: effectiveBarangay, dateFrom, dateTo,
+    enabled: (active === 'global' || active === 'perf') && validDates,
+  })
+  const userBarangay = (barangays ?? []).find(b => String(b.id) === String(user?.barangay))?.name
 
   async function handleExport() {
     const params = new URLSearchParams({
@@ -197,152 +244,149 @@ export default function AnalyticsTabs() {
 
   return (
     <DashboardLayout>
-      {/* ════════ COMMAND CENTER HEADER — sticky below topbar ════════ */}
-      <div className="ac-header ac-header--sticky">
-        <div className="ac-header__inner">
-
-          {/* Breadcrumb */}
-          <div className="ac-breadcrumb">
-            <span className="ac-breadcrumb__city">Lucena City</span>
-            <span className="ac-breadcrumb__sep">›</span>
-            <span className="ac-breadcrumb__city">CENRO</span>
-            <span className="ac-breadcrumb__sep">›</span>
-            <span className="ac-breadcrumb__scope">{selectedBrgyName}</span>
-            <span className="ac-breadcrumb__sep">›</span>
-            <span className="ac-breadcrumb__scope">{dateFrom} to {dateTo}</span>
-          </div>
-
-          {/* Title row — stacks on mobile, side-by-side on desktop */}
-          <div className="ac-header__row">
-            {/* Left: title */}
-            <div style={{ flex: '1 1 0', minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4, flexWrap: 'wrap' }}>
-                <LineChart size={26} color="#4ade80" style={{ flexShrink: 0 }} />
-                <h1 className="ac-display-title">Analytics Command Center</h1>
-              </div>
-              <p className="ac-display-sub">
-                Smart Waste Management Intelligence ·{' '}
-                {role === 'admin'
-                  ? 'Administrator · Full Access'
-                  : role === 'driver'
-                    ? 'Driver + Public View'
-                    : 'Citizen Portal'}
+      <header className="ac-overview-header">
+        <div className="ac-overview-header-inner">
+          <div className="ac-hero">
+            <div className="ac-hero-icon"><LineChart size={24} aria-hidden="true" /></div>
+            <div>
+              <h1>Waste Analytics</h1>
+              <p>
+                Lucena City
+                {!showForecastDemo && <span className={active === 'admin' ? undefined : 'ac-hero-scope'}> · {selectedBrgyName}</span>}
               </p>
             </div>
-
-            {/* Right: filters */}
-            <div className="ac-filters">
-              {/* Barangay */}
-              <div className="ac-filter-group">
-                <div className="ac-filter-label">Barangay</div>
-                <select
-                  className="ac-filter-select"
-                  value={effectiveBarangay}
-                  onChange={e => setSelectedBarangay(e.target.value)}
-                  disabled={!canPickBarangay}
-                  aria-label="Select barangay"
-                >
-                  {canPickBarangay && <option value="all">All Barangays</option>}
-                  {(barangays ?? []).map(b => (
-                    <option key={b.id} value={String(b.id)}>{b.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Date From */}
-              <div className="ac-filter-group">
-                <div className="ac-filter-label">Date From</div>
-                <input
-                  type="date"
-                  className="ac-filter-select"
-                  value={dateFrom}
-                  max={dateTo}
-                  onChange={e => setDateFrom(e.target.value)}
-                />
-              </div>
-
-              {/* Date To */}
-              <div className="ac-filter-group">
-                <div className="ac-filter-label">Date To</div>
-                <input
-                  type="date"
-                  className="ac-filter-select"
-                  value={dateTo}
-                  min={dateFrom}
-                  max={todayStr}
-                  onChange={e => setDateTo(e.target.value)}
-                />
-              </div>
-
-              {/* Today Shortcut */}
+          </div>
+          {active !== 'admin' && !showForecastDemo && (
+            <div
+              ref={filterDisclosureRef}
+              className="ac-filter-disclosure"
+              data-expanded={filtersExpanded}
+              onKeyDown={event => {
+                if (event.key !== 'Escape' || !filtersExpanded) return
+                setFiltersExpanded(false)
+                filterToggleRef.current?.focus()
+              }}
+            >
               <button
-                className="ac-export-btn"
-                onClick={handleToday}
-                style={{ background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.15)' }}
+                type="button"
+                ref={filterToggleRef}
+                className="ac-filter-toggle"
+                aria-label="Filters"
+                aria-describedby="analytics-filter-summary"
+                aria-expanded={filtersExpanded}
+                aria-controls="analytics-filters"
+                onClick={() => setFiltersExpanded(expanded => !expanded)}
               >
-                TODAY
+                <span className="ac-filter-toggle-icon" aria-hidden="true">
+                  <SlidersHorizontal size={15} />
+                </span>
+                <span id="analytics-filter-summary" className="ac-filter-summary">
+                  <span className="ac-filter-scope" title={selectedBrgyName}>{effectiveBarangay === 'all' ? 'All barangays' : selectedBrgyName}</span>
+                  {showHistoricalFilters && <span className="ac-filter-range">
+                    <Calendar size={13} aria-hidden="true" />
+                    {formatFilterRange(dateFrom, dateTo, todayStr)}
+                  </span>}
+                </span>
+                <ChevronDown className="ac-filter-chevron" size={15} aria-hidden="true" />
               </button>
-
-              {/* Export — only visible to admin and brgy_official (matches backend 403 guard) */}
-              {['admin', 'brgy_official'].includes(role) && (
-                <button className="ac-export-btn" onClick={handleExport} aria-label="Export analytics data">
-                  <Download size={16} />
-                  Export
-                </button>
-              )}
+              <div id="analytics-filters" className={`ac-filter-panel${showHistoricalFilters ? '' : ' ac-filter-panel--scope'}`}>
+                <div className="ac-filters">
+                  <div className="ac-filter-group">
+                    <label className="ac-filter-label" htmlFor="analytics-barangay">{showHistoricalFilters ? 'Barangay' : 'Weight forecast barangay'}</label>
+                    <select
+                      id="analytics-barangay"
+                      className="ac-filter-select"
+                      value={effectiveBarangay}
+                      onChange={e => setSelectedBarangay(e.target.value)}
+                      disabled={!canPickBarangay}
+                      aria-label="Select barangay"
+                    >
+                      {canPickBarangay && <option value="all">All Barangays</option>}
+                      {(barangays ?? []).map(b => (
+                        <option key={b.id} value={String(b.id)}>{b.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  {showHistoricalFilters && (
+                    <>
+                      <div className="ac-filter-group">
+                        <label className="ac-filter-label" htmlFor="analytics-date-from">From</label>
+                        <input
+                          type="date"
+                          id="analytics-date-from"
+                          aria-label="Start date"
+                          className="ac-filter-select"
+                          value={dateFrom}
+                          max={dateTo}
+                          onChange={e => setDateFrom(e.target.value)}
+                        />
+                      </div>
+                      <div className="ac-filter-group">
+                        <label className="ac-filter-label" htmlFor="analytics-date-to">To</label>
+                        <input
+                          type="date"
+                          id="analytics-date-to"
+                          aria-label="End date"
+                          className="ac-filter-select"
+                          value={dateTo}
+                          min={dateFrom}
+                          max={todayStr}
+                          onChange={e => setDateTo(e.target.value)}
+                        />
+                      </div>
+                      <div className="ac-filter-actions">
+                        <button
+                          className="ac-export-btn"
+                          onClick={handleToday}
+                        >
+                          Today
+                        </button>
+                        {['admin', 'brgy_official'].includes(role) && (
+                          <button className="ac-export-btn" onClick={handleExport} disabled={!validDates} aria-label="Export analytics data">
+                            <Download size={16} aria-hidden="true" />
+                            Export CSV
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
             </div>
-          </div>
-
-          {/* Tab bar */}
-          <div className="ac-tabs" role="tablist">
-            {tabs.map(t => {
-              const Icon = t.icon;
-              return (
-                <button
-                  key={t.key}
-                  className={`ac-tab${active === t.key ? ' ac-tab--active' : ''}`}
-                  onClick={() => setActive(t.key)}
-                  role="tab"
-                  aria-selected={active === t.key}
-                  aria-label={t.label}
-                >
-                  <Icon size={16} />
-                  {t.label}
-                </button>
-              )
-            })}
-          </div>
-
-        </div>
-      </div>
-      {/* ════════ END HEADER ════════ */}
-
-      {/* ════════ TAB CONTENT ════════ */}
-      <div className="page" style={{ paddingTop: 20 }}>
-        <div className="ac-content" role="tabpanel">
-
-          {active === 'global' && (() => {
-            const userBrgyName = (barangays ?? []).find(b => String(b.id) === String(user?.barangay))?.name ?? user?.barangay
-            return (
-              <GlobalInsights
-                userBarangay={userBrgyName}
-                selectedBarangay={effectiveBarangay}
-                dateFrom={dateFrom}
-                dateTo={dateTo}
-              />
-            )
-          })()}
-
-          {active === 'perf' && (
-            <PerformanceAnalytics
-              selectedBarangay={effectiveBarangay}
-              dateFrom={dateFrom}
-              dateTo={dateTo}
-            />
           )}
-          {active === 'admin' && <AdminControls />}
-
+          {tabs.length > 1 && (
+            <nav className={`ac-nav ac-header-nav${tabs.length === 4 ? ' ac-header-nav--four' : ''}`} aria-label="Analytics views">
+              {tabs.map(({ key, label, icon: Icon }) => (
+                <button key={key} type="button" aria-pressed={active === key} onClick={() => setActive(key)}>
+                  <Icon size={16} aria-hidden="true" /> {label}
+                </button>
+              ))}
+            </nav>
+          )}
         </div>
+      </header>
+      <div className="page ac-workspace">
+        {showHistoricalFilters && !validDates ? (
+          <p className="ac-card" role="status">Choose a valid date range ending today or earlier.</p>
+        ) : (
+          <div className="ac-workspace-content" aria-busy={showHistoricalFilters && analytics.loading}>
+            {showHistoricalFilters && analytics.loading && analytics.raw && (
+              <p className="ac-updating" role="status">Updating analytics…</p>
+            )}
+            {active === 'global' && <GlobalInsights userBarangay={userBarangay} analytics={analytics} onOpenForecasts={() => setActive('forecasts')} />}
+            {active === 'perf' && (
+              <Suspense fallback={<StatCardSkeleton count={5} />}>
+                <PerformancePanel analytics={analytics} />
+              </Suspense>
+            )}
+            {active === 'forecasts' && (
+              <Suspense fallback={<p role="status">Loading Forecasts…</p>}>
+                <ForecastsPanel key={user?.id} selectedBarangay={effectiveBarangay} demoEnabled={showForecastDemo} onToggleDemo={toggleForecastDemo} />
+              </Suspense>
+            )}
+            {active === 'admin' && <AdminControls />}
+          </div>
+        )}
       </div>
     </DashboardLayout>
   )

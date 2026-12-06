@@ -12,7 +12,8 @@ from wastewatch.pagination import StandardResultsSetPagination
 
 from .models import ActivityLog
 from .serializers import ActivityLogSerializer
-from .services import build_live_payload, _compute_tracker_payload
+from .services import build_live_payload, _compute_tracker_payload, forecast_weight
+from .forecast_reports import build_observed_reports, build_report_history, build_report_zones
 
 
 class TrackerThrottle(UserRateThrottle):
@@ -184,6 +185,7 @@ class AnalyticsViewSet(viewsets.ViewSet):
         payload = build_live_payload(
             date_from, date_to, brgy_obj,
             include_peers=is_admin_user(request.user) or request.user.role in CITYWIDE_ROLES,
+            include_forecast=request.query_params.get('include_forecast') != '0',
         )
         if not is_admin_user(request.user) and request.user.role in REDACT_DRIVER_ROLES:
             for row in payload['fleet']:
@@ -191,6 +193,74 @@ class AnalyticsViewSet(viewsets.ViewSet):
         return response.Response(payload)
 
 
+
+    @staticmethod
+    def _forecast_role_allowed(user):
+        return is_admin_user(user) or user.role in (*CITYWIDE_ROLES, 'citizen', 'brgy_official')
+
+    def _report_map_response(self, request, build, single_area=False):
+        user = request.user
+        if not self._forecast_role_allowed(user):
+            return response.Response({'detail': 'Forbidden'}, status=403)
+
+        admin = is_admin_user(user)
+        citywide = admin or user.role in CITYWIDE_ROLES
+        scope_id = None if citywide else user.barangay_id
+        if not citywide and scope_id is None:
+            return response.Response({'detail': 'No barangay assigned to your account.'}, status=403)
+
+        target = scope_id
+        if single_area:
+            from accounts.models import Barangay
+            ids = request.query_params.getlist('barangay_id')
+            if len(ids) != 1 or not ids[0].isascii() or not ids[0].isdigit() or len(ids[0]) > 18:
+                return response.Response({'detail': 'Select one barangay.'}, status=400)
+            if scope_id is not None and int(ids[0]) != scope_id:
+                return response.Response({'detail': 'Forbidden'}, status=403)
+            target = Barangay.objects.filter(pk=int(ids[0])).first()
+            if target is None:
+                return response.Response({'detail': 'Barangay unavailable.'}, status=404)
+        payload = build(target, exact_counts=admin or user.role == 'brgy_official')
+        return response.Response(payload, headers={'Cache-Control': 'private, no-store'})
+
+    @action(detail=False, methods=['get'], url_path='forecasts/observed-reports')
+    def observed_reports(self, request):
+        return self._report_map_response(request, build_observed_reports)
+
+    @action(detail=False, methods=['get'], url_path='forecasts/report-history')
+    def report_history(self, request):
+        return self._report_map_response(request, build_report_history)
+
+    @action(detail=False, methods=['get'], url_path='forecasts/report-zones')
+    def report_zones(self, request):
+        return self._report_map_response(request, build_report_zones, single_area=True)
+
+    @action(detail=False, methods=['post'], url_path='forecasts/route-draft')
+    def route_draft(self, request):
+        from .route_draft import review_route
+        if request.user.role != 'admin':
+            return response.Response({'detail': 'Admin access required.'}, status=403)
+        result = review_route(request)
+        result['Cache-Control'] = 'private, no-store'
+        return result
+
+    @action(detail=False, methods=['get'], url_path='forecasts/weight')
+    def weight_forecast(self, request):
+        if not self._forecast_role_allowed(request.user):
+            return response.Response({'detail': 'Forbidden'}, status=403)
+        scope_id, error = self._resolve_barangay_scope(request)
+        if error:
+            return error
+
+        barangay = Barangay.objects.filter(pk=scope_id).first() if scope_id is not None else None
+        if scope_id is not None and barangay is None:
+            return response.Response({'detail': 'Barangay not found.'}, status=404)
+        return response.Response({
+            'schema_version': 1,
+            'scope': 'citywide' if barangay is None else 'barangay',
+            'barangay_id': scope_id,
+            'forecast': forecast_weight(barangay),
+        }, headers={'Cache-Control': 'private, no-store'})
 
     @action(detail=False, methods=['get'], url_path='driver-summary')
     def driver_summary(self, request):

@@ -1118,10 +1118,11 @@ class CollectionScheduleViewSet(viewsets.ModelViewSet):
         Returns reordered stops + ORS route geometry via a server-side ORS call.
         Falls back to nearest-neighbour order with no geometry if ORS is unavailable.
         """
-        import os, math, urllib.request, urllib.error, json as _json
+        return self.preview_route(request.data.get('dumpsite_id'), request.data.get('stops', []))
 
-        dumpsite_id = request.data.get('dumpsite_id')
-        raw_stops = request.data.get('stops', [])
+    @staticmethod
+    def preview_route(dumpsite_id, raw_stops):
+        import os, math, urllib.request, urllib.error, json as _json
 
         if not dumpsite_id:
             return Response({'error': 'dumpsite_id is required'}, status=status.HTTP_400_BAD_REQUEST)
@@ -1129,7 +1130,7 @@ class CollectionScheduleViewSet(viewsets.ModelViewSet):
             return Response({'error': 'stops must be a non-empty list'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            from driver.models import Dumpsite
+            from dumpsite.models import Dumpsite
             dumpsite = Dumpsite.objects.get(pk=dumpsite_id)
         except Exception:
             return Response({'error': 'Dumpsite not found'}, status=status.HTTP_404_NOT_FOUND)

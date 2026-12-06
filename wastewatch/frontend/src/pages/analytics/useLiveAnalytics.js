@@ -7,12 +7,14 @@ import { analyticsCache } from '../../api/analyticsCache'
 
 const TTL = 30_000
 
-export function useLiveAnalytics({ selectedBarangay, dateFrom, dateTo }) {
+export function useLiveAnalytics({ selectedBarangay, dateFrom, dateTo, enabled = true }) {
   const { user } = useAuth()
   const [state, setState] = useState({ raw: null, loading: true, error: null })
 
   useEffect(() => {
-    const p = new URLSearchParams()
+    if (!enabled) return
+
+    const p = new URLSearchParams({ include_forecast: '0' })
     if (selectedBarangay && selectedBarangay !== 'all') p.set('barangay_id', selectedBarangay)
     if (dateFrom) p.set('date_from', dateFrom)
     if (dateTo) p.set('date_to', dateTo)
@@ -26,6 +28,7 @@ export function useLiveAnalytics({ selectedBarangay, dateFrom, dateTo }) {
     setState(s => ({ ...s, loading: true, error: null }))   // keep s.raw visible
     api.get(`/api/analytics/live/?${p}`, { signal: ctrl.signal })
       .then(res => {
+        if (ctrl.signal.aborted) return
         analyticsCache.set(key, { t: Date.now(), data: res.data })
         setState({ raw: res.data, loading: false, error: null })
       })
@@ -37,7 +40,7 @@ export function useLiveAnalytics({ selectedBarangay, dateFrom, dateTo }) {
         }))
       })
     return () => ctrl.abort()
-  }, [user?.id, selectedBarangay, dateFrom, dateTo])
+  }, [user?.id, selectedBarangay, dateFrom, dateTo, enabled])
 
   return state
 }
