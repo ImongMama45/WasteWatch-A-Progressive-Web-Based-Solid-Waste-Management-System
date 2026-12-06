@@ -51,17 +51,26 @@ def normalize_ph_phone(value: str) -> str:
 PHONE_TAKEN_MESSAGE = 'This mobile number is already registered to an account.'
 
 
-def ensure_phone_available(normalized, account_pk=None):
+def ensure_phone_available(normalized, account_pk=None, using=None):
     """
     Raise if an account other than `account_pk` holds the same number.
 
     `normalized` is +639XXXXXXXXX. Older records may hold the number in another
-    format, so those are normalized for comparison and left as stored.
-    This is an application check; it cannot stop two simultaneous requests.
+    format, so those are normalized for comparison and left as stored. Another
+    account's canonical claim also reserves the number, even if its stored
+    number disagrees.
+
+    On its own this is advisory. User.save() repeats it under the control row
+    lock, and the database constraint is the final authority for claims.
     """
-    others = get_user_model().objects.exclude(phone_number='')
+    accounts = get_user_model()._base_manager.all()
+    if using:
+        accounts = accounts.using(using)
     if account_pk is not None:
-        others = others.exclude(pk=account_pk)
+        accounts = accounts.exclude(pk=account_pk)
+    if accounts.filter(phone_canonical=normalized).exists():
+        raise serializers.ValidationError(PHONE_TAKEN_MESSAGE)
+    others = accounts.exclude(phone_number='')
     if others.filter(phone_number=normalized).exists():
         raise serializers.ValidationError(PHONE_TAKEN_MESSAGE)
 

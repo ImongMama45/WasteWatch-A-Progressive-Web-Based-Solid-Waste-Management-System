@@ -8,11 +8,14 @@ Three serializers:
 """
 
 from rest_framework import serializers
+from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django.utils import timezone
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from .models import User, Barangay, UserRole, BarangayEstablishment
+from .phone_claims import lock_control
+from .pictures import account_write
 from .permissions import is_admin_user
 from .validators import clean_phone_change, ensure_phone_available, normalize_ph_phone
 
@@ -44,6 +47,29 @@ class BarangaySerializer(serializers.ModelSerializer):
 
 
 # ---------------------------------------------------------------------------
+# Profile picture input
+# ---------------------------------------------------------------------------
+class ProfilePictureField(serializers.ModelField):
+    """
+    Reads like the model field, but accepts only an uploaded file or an empty
+    value. A client may never name a stored picture or URL, which could point
+    its account at another account's file.
+    """
+
+    def __init__(self, **kwargs):
+        super().__init__(model_field=User._meta.get_field('profile_pic'),
+                         required=False, allow_null=True, **kwargs)
+
+    def to_internal_value(self, data):
+        if isinstance(data, UploadedFile):
+            return data
+        if data == '':
+            return None
+        raise serializers.ValidationError(
+            'Upload a picture file, or send an empty value to remove the picture.')
+
+
+# ---------------------------------------------------------------------------
 # User (read / update)
 # ---------------------------------------------------------------------------
 class UserSerializer(serializers.ModelSerializer):
@@ -52,6 +78,7 @@ class UserSerializer(serializers.ModelSerializer):
     points = serializers.SerializerMethodField()
     is_suspended = serializers.SerializerMethodField()
     suspension_overrides = serializers.SerializerMethodField()
+    profile_pic = ProfilePictureField()
 
     class Meta:
         model  = User
@@ -74,6 +101,10 @@ class UserSerializer(serializers.ModelSerializer):
         if self.instance is None:
             return clean_phone_change(value)
         return clean_phone_change(value, self.instance.phone_number, self.instance.pk)
+
+    @account_write
+    def update(self, instance, validated_data):
+        return super().update(instance, validated_data)
 
     def get_points(self, obj):
         request = self.context.get('request')
@@ -124,6 +155,7 @@ class AdminUserSerializer(serializers.ModelSerializer):
     points = serializers.SerializerMethodField()
     is_suspended = serializers.SerializerMethodField()
     suspension_overrides = serializers.SerializerMethodField()
+    profile_pic = ProfilePictureField()
 
     class Meta:
         model  = User
@@ -194,6 +226,7 @@ class AdminUserSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('An account with this email already exists.')
         return value
 
+    @account_write
     def create(self, validated_data):
         from dumpsite.models import Dumpsite
 
@@ -219,6 +252,7 @@ class AdminUserSerializer(serializers.ModelSerializer):
                 ).update(operator=user)
         return user
 
+    @account_write
     def update(self, instance, validated_data):
         from dumpsite.models import Dumpsite
         from driver.models import Worker, SanitationTeamMembership
@@ -226,6 +260,9 @@ class AdminUserSerializer(serializers.ModelSerializer):
 
         password = validated_data.pop('password', None)
         with transaction.atomic():
+            # The control row lock comes before the worker and membership locks.
+            if validated_data.get('phone_number', instance.phone_number) != instance.phone_number:
+                lock_control()
             worker = Worker.objects.filter(user_id=instance.id).select_for_update().first()
             if worker:
                 new_is_active = validated_data.get('is_active', instance.is_active)
@@ -393,6 +430,7 @@ class RegisterSerializer(serializers.Serializer):
 
     # ── Create ──────────────────────────────────────────────────────────────
 
+    @account_write
     def create(self, validated_data):
         password = validated_data.pop('password')
         validated_data.pop('password2', None)

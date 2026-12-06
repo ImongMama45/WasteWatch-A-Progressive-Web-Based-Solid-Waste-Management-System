@@ -45,6 +45,9 @@ if DEBUG:
 # Application definition
 # ---------------------------------------------------------------------------
 INSTALLED_APPS = [
+    # Before django.contrib.auth so its createsuperuser command takes precedence.
+    'accounts',             # Custom user model + auth
+
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -58,7 +61,6 @@ INSTALLED_APPS = [
     'corsheaders',          # Allow React frontend to talk to Django
 
     # WasteWatch apps
-    'accounts',             # Custom user model + auth
     'watcher',              # Report submission, collection confirmation
     'driver',               # Driver management features
     'dumpsite',             # Dumpsite operations

@@ -10,6 +10,8 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase, override_settings
 
+from accounts.tests_phone_support import set_phone_state_for_test
+
 from .config import parse_allowlist, parse_sandbox_only, parse_sms_enabled
 from .consent import DenyAllConsentPolicy
 from .eligibility import Reason, check_eligibility
@@ -73,8 +75,10 @@ class SmsServiceTests(TestCase):
     def setUp(self):
         self.user = User.objects.create(
             username='sms-user', email='sms-user@example.test', role='citizen',
-            phone_number='09170000001',
         )
+        # An older stored format, which save() would now normalize.
+        set_phone_state_for_test(self.user, '09170000001')
+        self.user.refresh_from_db()
         self.gateway = FakeSmsGateway()
         self.service = SmsService(self.gateway, consent_policy=GrantedConsent())
 
@@ -84,7 +88,7 @@ class SmsServiceTests(TestCase):
         self.assertEqual(self.gateway.attempts, [])
 
     def set_phone(self, value):
-        User.objects.filter(pk=self.user.pk).update(phone_number=value)
+        set_phone_state_for_test(self.user, value)
 
     @override_settings(SMS_ENABLED=False)
     def test_disabled_never_invokes_gateway(self):

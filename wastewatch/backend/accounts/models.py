@@ -14,11 +14,14 @@ Why AbstractUser instead of AbstractBaseUser?
   from scratch — overkill for a student project.
 """
 
-from django.db import models
+from django.db import models, router, transaction
 from django.contrib.auth.models import AbstractUser
 from cloudinary.models import CloudinaryField
 from django.utils import timezone
 from datetime import timedelta
+
+from . import phone_claims
+from .managers import PhoneControlManager, UserManager
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +166,9 @@ class User(AbstractUser):
         help_text="Contact number for citizen notifications and collection coordination.",
     )
 
+    # The unique claim on a number. Maintained by save(); never set by callers.
+    phone_canonical = models.CharField(max_length=13, null=True, blank=True, editable=False)
+
     address_line = models.CharField(
         max_length=255,
         blank=True,
@@ -189,11 +195,34 @@ class User(AbstractUser):
     # These fields are prompted when running: python manage.py createsuperuser
     REQUIRED_FIELDS = ['username', 'full_name']
 
+    objects = UserManager()
+
     class Meta:
         ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(fields=['phone_canonical'], name='uniq_user_phone_canonical'),
+            models.CheckConstraint(
+                check=models.Q(phone_canonical__isnull=True) | ~models.Q(phone_number=''),
+                name='phone_claim_needs_number',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.full_name} ({self.email}) — {self.role}'
+
+    # Remember the stored number so unrelated saves never touch the phone columns.
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        user = super().from_db(db, field_names, values)
+        if 'phone_number' in field_names:
+            phone_claims.remember_phone(user, user.phone_number)
+        return user
+
+    def refresh_from_db(self, using=None, fields=None):
+        super().refresh_from_db(using=using, fields=fields)
+        if fields is None or 'phone_number' in fields:
+            if 'phone_number' not in self.get_deferred_fields():
+                phone_claims.remember_phone(self, self.phone_number)
 
     # -----------------------------------------------------------------------
     # Helper properties — use these in templates and views instead of
@@ -251,7 +280,7 @@ class User(AbstractUser):
     # Override save() to auto-generate a username from email so AbstractUser
     # doesn't complain about a blank unique field.
     # -----------------------------------------------------------------------
-    def save(self, *args, **kwargs):
+    def save(self, force_insert=False, force_update=False, using=None, update_fields=None):
         if not self.username:
             # Use the part before @ as username, e.g. "juan.dela.cruz"
             self.username = self.email.split('@')[0]
@@ -261,7 +290,44 @@ class User(AbstractUser):
         # Only citizens can be designated as crew members
         if self.role != UserRole.CITIZEN:
             self.employee_type = ''
-        super().save(*args, **kwargs)
+        phone_claims.save_user(
+            self, super().save,
+            force_insert=force_insert, force_update=force_update,
+            using=using, update_fields=update_fields,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Phone uniqueness control row: created OFF by migration, activated once
+# ---------------------------------------------------------------------------
+class PhoneUniquenessControl(models.Model):
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    activated = models.BooleanField(default=False)
+    activated_at = models.DateTimeField(null=True, blank=True)
+
+    objects = PhoneControlManager()
+
+    class Meta:
+        # Also guards _base_manager. Raw SQL is not, and cannot be, prevented here.
+        base_manager_name = 'objects'
+        constraints = [
+            models.CheckConstraint(check=models.Q(id=1), name='phone_control_single_row'),
+        ]
+
+    def save(self, *args, **kwargs):
+        using = kwargs.get('using') or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            if not self.activated:
+                # Locked, so a stale object cannot overwrite a concurrent activation.
+                stored = list(
+                    type(self)._base_manager.using(using).select_for_update()
+                    .filter(pk=self.pk).values_list('activated', flat=True))
+                if any(stored):
+                    raise ValueError('Phone uniqueness activation cannot be switched off.')
+            super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError('The phone uniqueness control row cannot be deleted.')
 
 # ---------------------------------------------------------------------------
 # 4. Driver Profile & Points Ledger

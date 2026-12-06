@@ -6,12 +6,16 @@ This is where admins can change user roles.
 """
 
 from django import forms
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import UserChangeForm, UserCreationForm
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError
+from django.http import HttpResponseRedirect
 from rest_framework.exceptions import ValidationError as ApiValidationError
 from .models import Barangay, BarangayEstablishment , User
-from .validators import clean_phone_change
+from .phone_claims import PhoneControlError, is_phone_claim_violation
+from .validators import PHONE_TAKEN_MESSAGE, clean_phone_change
 
 
 class PhoneNumberFormMixin:
@@ -44,6 +48,31 @@ class UserAdmin(BaseUserAdmin):
     list_filter   = ('role', 'email_verified', 'barangay', 'is_active')
     search_fields = ('email', 'full_name', 'phone_number')
     ordering      = ('-created_at',)
+
+    # Errors raised by User.save() after the form has passed (a concurrent claim,
+    # or no usable control row). Caught outside the admin's own transaction.
+    # The admin forms have no picture field, so nothing external happens here.
+    def add_view(self, request, *args, **kwargs):
+        return self._guard_phone(super().add_view, request, *args, **kwargs)
+
+    def change_view(self, request, *args, **kwargs):
+        return self._guard_phone(super().change_view, request, *args, **kwargs)
+
+    def _guard_phone(self, view, request, *args, **kwargs):
+        try:
+            return view(request, *args, **kwargs)
+        except IntegrityError as exc:
+            if not is_phone_claim_violation(exc):
+                raise
+            message = PHONE_TAKEN_MESSAGE
+        except ValidationError as exc:
+            if set(getattr(exc, 'error_dict', {})) != {'phone_number'}:
+                raise
+            message = ' '.join(exc.messages)
+        except PhoneControlError as exc:
+            message = str(exc.detail)
+        self.message_user(request, message, level=messages.ERROR)
+        return HttpResponseRedirect(request.path)
 
     # Show our extra fields in the detail view
     fieldsets = BaseUserAdmin.fieldsets + (

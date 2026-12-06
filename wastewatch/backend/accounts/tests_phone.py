@@ -11,6 +11,7 @@ from rest_framework.test import APITestCase
 from sms.eligibility import Reason, check_eligibility
 
 from .models import Barangay
+from .tests_phone_support import set_phone_state_for_test
 from .validators import PHONE_TAKEN_MESSAGE, clean_phone_change, normalize_ph_phone
 
 User = get_user_model()
@@ -87,7 +88,8 @@ class RegistrationPhoneTests(APITestCase):
         self.assertEqual(response.json()['phone_number'], [PHONE_TAKEN_MESSAGE])
 
     def test_duplicate_of_an_older_format_is_rejected_and_not_rewritten(self):
-        holder = make_user('holder', phone_number='0917-000-0001')
+        holder = make_user('holder')
+        set_phone_state_for_test(holder, '0917-000-0001')
         self.assertEqual(self.register('+639170000001').status_code, 400)
         holder.refresh_from_db()
         self.assertEqual(holder.phone_number, '0917-000-0001')
@@ -128,12 +130,13 @@ class SelfServicePhoneTests(APITestCase):
         self.assertEqual((self.user.phone_number, self.user.first_name), ('', ''))
 
     def test_empty_value_clears_number(self):
-        User.objects.filter(pk=self.user.pk).update(phone_number=CANONICAL)
+        self.user.phone_number = CANONICAL
+        self.user.save()
         self.assertEqual(self.patch({'phone_number': ''}).status_code, 200)
         self.assertEqual(self.stored(), '')
 
     def test_legacy_value_is_left_alone_by_other_edits(self):
-        User.objects.filter(pk=self.user.pk).update(phone_number=LEGACY)
+        set_phone_state_for_test(self.user, LEGACY)
         self.user.refresh_from_db()  # a real request loads the user afresh
         self.assertEqual(self.patch({'first_name': 'A'}).status_code, 200)
         self.assertEqual(self.patch({'phone_number': LEGACY}).status_code, 200)
@@ -155,8 +158,8 @@ class SelfServicePhoneTests(APITestCase):
         self.assertEqual((self.stored(), self.stored(self.other)), ('', '+639170000009'))
 
     def test_own_number_can_be_kept_or_reformatted(self):
-        User.objects.filter(pk=self.user.pk).update(phone_number=CANONICAL)
-        self.user.refresh_from_db()
+        self.user.phone_number = CANONICAL
+        self.user.save()
         for value in (CANONICAL, '09170000001'):
             self.assertEqual(self.patch({'phone_number': value}).status_code, 200, value)
         self.assertEqual(self.stored(), CANONICAL)
@@ -168,7 +171,7 @@ class SelfServicePhoneTests(APITestCase):
         self.assertEqual(self.stored(self.other), '+639170000009')
 
     def test_existing_shared_number_is_kept_until_changed(self):
-        User.objects.filter(pk=self.user.pk).update(phone_number='+639170000009')
+        set_phone_state_for_test(self.user, '+639170000009')
         self.user.refresh_from_db()
         self.assertEqual(self.patch({'first_name': 'A'}).status_code, 200)
         self.assertEqual(self.patch({'phone_number': '+639170000009'}).status_code, 200)
@@ -220,7 +223,8 @@ class UserManagementPhoneTests(APITestCase):
         self.assertEqual(target.phone_number, '+639170000002')
 
     def test_update(self):
-        user = make_user('target', phone_number=LEGACY)
+        user = make_user('target')
+        set_phone_state_for_test(user, LEGACY)
         url = f'/api/accounts/users/{user.pk}/'
         for data, code, stored in (
             ({'full_name': 'Renamed'}, 200, LEGACY),
@@ -280,7 +284,7 @@ class DjangoAdminPhoneTests(TestCase):
         self.assertEqual(self.user.phone_number, '')
 
     def test_change_leaves_unchanged_legacy_value(self):
-        User.objects.filter(pk=self.user.pk).update(phone_number=LEGACY)
+        set_phone_state_for_test(self.user, LEGACY)
         self.assertEqual(self.change(LEGACY).status_code, 302)
         self.user.refresh_from_db()
         self.assertEqual(self.user.phone_number, LEGACY)
@@ -294,7 +298,8 @@ class DjangoAdminPhoneTests(TestCase):
         self.assertEqual(User.objects.filter(phone_number=CANONICAL).count(), 1)
 
     def test_own_number_is_not_a_duplicate(self):
-        User.objects.filter(pk=self.user.pk).update(phone_number=CANONICAL)
+        self.user.phone_number = CANONICAL
+        self.user.save()
         for value in (CANONICAL, '09170000001'):
             self.assertEqual(self.change(value).status_code, 302, value)
 
