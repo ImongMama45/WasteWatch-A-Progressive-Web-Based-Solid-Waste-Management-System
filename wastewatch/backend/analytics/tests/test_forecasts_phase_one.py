@@ -34,13 +34,20 @@ class ForecastPhaseOneTests(APITestCase):
                     resolved_at=now()+timedelta(days=15) if i < 3 else None)
         now.return_value = datetime(2026,12,1,tzinfo=MANILA)
         site = Dumpsite.objects.create(name='Start', barangay=self.cotta, latitude=lat+.01, longitude=lng)
-        points = [dict(stop_id=k, lat=lat, lng=lng, barangay_id=self.cotta.pk) for k in ['a','b']]
+        # Real schedules store the dumpsite origin at waypoints[0]; stop_order N maps to waypoints[N].
+        origin = dict(type='dumpsite', dumpsite_id=site.pk, label=site.name, lat=lat+.01, lng=lng)
+        stops = [dict(stop_id=k, lat=lat, lng=lng, barangay_id=self.cotta.pk) for k in ['a','b']]
+        # Verified, but the stop belongs to another barangay: must never be suggested for Cotta.
+        stops.append(dict(stop_id='c', lat=lat, lng=lng, barangay_id=self.isabang.pk))
+        points = [origin, *stops]
+        # Saving a schedule creates PENDING_INSPECTION rows for the active day (sync_pickup_statuses),
+        # so record the collection outcome on those rows instead of inserting duplicates.
         schedule = CollectionSchedule.objects.create(start_time='08:00', end_time='16:00', waypoints=points)
-        for i, p in enumerate(points):
-            StopValidation.objects.create(schedule=schedule, barangay=self.cotta, stop_id=p['stop_id'],
-                stop_order=i+1, collection_date=now().date(), collection_timestamp=now(),
+        for order, p in enumerate(stops, start=1):
+            StopValidation.objects.update_or_create(schedule=schedule, stop_order=order, collection_date=now().date(),
+                defaults=dict(barangay=self.cotta, stop_id=p['stop_id'], collection_timestamp=now(),
                 post_validation_timestamp=now(), collection_latitude=lat, collection_longitude=lng,
-                current_status='VERIFIED_COLLECTED' if i == 0 else 'COLLECTION_REPORTED')
+                current_status='COLLECTION_REPORTED' if p['stop_id'] == 'b' else 'VERIFIED_COLLECTED'))
         base = dict(source='observed', date='2026-12-08', barangay_id=self.cotta.pk)
         def call(**extra):
             return self.client.post('/api/analytics/forecasts/route-draft/', {**base, **extra}, format='json')
@@ -54,6 +61,7 @@ class ForecastPhaseOneTests(APITestCase):
         self.assertEqual([s['stop_id'] for s in review.data['stops']], ['a'])
         opts = dict(review=review.data['review'], dumpsite_id=site.pk)
         self.assertEqual(call(stop_ids=['b'], **opts).status_code,400)
+        self.assertEqual(call(stop_ids=['c'], **opts).status_code,400)
         self.assertEqual(call(stop_ids=['a','a'], **opts).status_code,400)
         self.assertEqual(call(stop_ids=['a'], **opts).data['stops'][0]['lat'],lat)
         schedule.refresh_from_db()
@@ -61,6 +69,52 @@ class ForecastPhaseOneTests(APITestCase):
         self.assertEqual(CollectionSchedule.objects.count(),1)
         StopValidation.objects.filter(stop_id='a').update(collection_latitude=0)
         self.assertEqual(call(stop_ids=['a'], **opts).status_code,409)
+
+    @patch.dict('os.environ', {'ORS_API_KEY': ''})
+    @patch('analytics.report_factors.rainfall', return_value=None)
+    def test_route_draft_rejects_bad_requests_handles_thin_data_and_never_writes(self, rain):
+        from django.utils import timezone
+        from dumpsite.models import Dumpsite
+        url = '/api/analytics/forecasts/route-draft/'
+        today = timezone.now().astimezone(MANILA).date()
+        base = dict(source='observed', date=(today + timedelta(days=7)).isoformat(), barangay_id=self.isabang.pk)
+        tracked = (CollectionSchedule, StopValidation, PickupStatus, GarbageReport, ReportStatusHistory, Dumpsite)
+        before = {m.__name__: m.objects.count() for m in tracked}
+
+        self.assertIn(self.client.post(url, base, format='json').status_code, (401, 403))
+        for role in ('watcher', 'driver', 'citizen', 'brgy_official', 'dumpsite'):
+            self.client.force_authenticate(self.users[role])
+            self.assertEqual(self.client.post(url, base, format='json').status_code, 403, role)
+
+        self.client.force_authenticate(self.users['admin'])
+        bad = [
+            {**base, 'stops': []},
+            {**base, 'barangay_id': str(self.isabang.pk)},
+            {**base, 'barangay_id': True},
+            {**base, 'date': today.isoformat()},
+            {**base, 'date': (today + timedelta(days=29)).isoformat()},
+            {**base, 'date': 'not-a-date'},
+            {**base, 'barangay_id': 999999},
+            {k: v for k, v in base.items() if k != 'source'},
+            {**base, 'review': 'x', 'stop_ids': [], 'dumpsite_id': 1},
+            {**base, 'review': 'x', 'stop_ids': ['a'], 'dumpsite_id': '1'},
+        ]
+        for payload in bad:
+            self.assertEqual(self.client.post(url, payload, format='json').status_code, 400, payload)
+        self.assertEqual(self.client.post(url, [base], format='json').status_code, 400)
+        self.assertEqual(self.client.post(url + '?barangay_id=1', base, format='json').status_code, 400)
+        forged = self.client.post(url, {**base, 'review': 'forged', 'stop_ids': ['a'], 'dumpsite_id': 1}, format='json')
+        self.assertEqual(forged.status_code, 409)
+
+        # Isabang has three approvals: too little history to project, so nothing is suggested.
+        thin = self.client.post(url, base, format='json')
+        self.assertEqual(thin.status_code, 200, thin.data)
+        self.assertFalse(thin.data['eligible'])
+        self.assertEqual((thin.data['stops'], thin.data['zones']), ([], 0))
+        self.assertEqual(thin['Cache-Control'], 'private, no-store')
+        self.assertTrue(thin.data['review'])
+
+        self.assertEqual({m.__name__: m.objects.count() for m in tracked}, before)
 
     def test_named_holidays_match_movable_dates_and_require_recent_confirmation(self):
         first = datetime(2020, 1, 1).date()

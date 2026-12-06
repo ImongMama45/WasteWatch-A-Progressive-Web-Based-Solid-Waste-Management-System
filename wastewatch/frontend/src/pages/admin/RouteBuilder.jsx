@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import DashboardLayout from '../../components/DashboardLayout'
+import ForecastRouteDraft from './ForecastRouteDraft'
 import { useTrucks } from '../../hooks/useTrucks'
 import { useUsers } from '../../hooks/useUsers'
 import { useDumpsites } from '../../hooks/useDumpsites'
@@ -154,10 +155,11 @@ const IcoFactory = p => <Ico {...p} d="M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7
 const IcoStar = p => <Ico {...p} d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
 const IcoSave = p => <Ico {...p} d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z M17 21v-8H7v8 M7 3v5h8" />
 
-// Recovery note: the Codex session ended before ForecastRouteDraft.jsx was
-// written, so the forecast route-draft review screen is not available here.
-// A forecastDraft navigation state falls through to the normal builder.
 export default function RouteBuilder() {
+  const { state, key } = useLocation()
+  if (state?.forecastDraft) return <DashboardLayout>
+    <ForecastRouteDraft key={key} input={state.forecastDraft} decode={decodePolyline} />
+  </DashboardLayout>
   return <ScheduleBuilder />
 }
 
@@ -308,6 +310,32 @@ function ScheduleBuilder() {
       navigate(location.pathname, { replace: true, state: {} })
     }
   }, [location, navigate, dumpsite])
+
+  // ── Handle reviewed stops from the Forecast route review ────────────────
+  // Prefills a new draft only. The builder mounts fresh when leaving the review,
+  // so crew, days and shift start empty; they and the explicit save stay with
+  // the Admin, and every existing step validation still applies.
+  useEffect(() => {
+    const incoming = location.state?.forecastRoute
+    if (!incoming) return
+    const reviewed = (Array.isArray(incoming.stops) ? incoming.stops : [])
+      .map(s => ({ ...s, lat: Number(s.lat), lng: Number(s.lng) }))
+      .filter(s => s.stop_id && Number.isFinite(s.lat) && Number.isFinite(s.lng))
+    if (reviewed.length && incoming.barangay_id && incoming.dumpsite_id) {
+      setActiveTab('builder')
+      setEditId(null)
+      setSelectedBarangays([incoming.barangay_id])
+      setDumpsite(String(incoming.dumpsite_id))
+      setStops(reviewed.map((s, i) => ({
+        stop_id: s.stop_id, lat: s.lat, lng: s.lng, label: s.label || '',
+        barangay_id: s.barangay_id ?? incoming.barangay_id, is_hotspot: false, stop_order: i + 1,
+      })))
+      setRouteContract(null); setOrsData(null); setSaved(false)
+      setStep(0)
+      showToast(`Loaded ${reviewed.length} reviewed stops for ${incoming.date}. Complete the remaining route details, then save.`)
+    }
+    navigate(location.pathname, { replace: true, state: {} })
+  }, [location, navigate])
 
   // ── Intertwined Truck & Driver Selection ─────────────────────────────────
   const handleTruckChange = useCallback((truckId) => {
