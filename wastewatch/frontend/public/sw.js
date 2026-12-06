@@ -43,6 +43,11 @@ self.addEventListener('fetch', event => {
     // Skip non-GET, chrome-extension, and cross-origin requests
     if (request.method !== 'GET' || url.protocol === 'chrome-extension:' || url.origin !== self.location.origin) return
 
+    // Vite serves mutable modules at stable URLs during local development.
+    if (/^\/(?:src\/|node_modules\/|@vite\/|@react-refresh|@fs\/|@id\/)/.test(url.pathname)) return
+    // These aggregates are scoped to the signed-in account.
+    if (url.pathname.startsWith('/api/analytics/forecasts/')) return
+
     if (url.pathname.startsWith('/api/')) {
         // Network-first for API
         event.respondWith(

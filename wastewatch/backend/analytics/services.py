@@ -42,7 +42,7 @@ def _pct(v):
     return round(v) if v is not None else None
 
 
-def build_live_payload(date_from, date_to, brgy_obj=None, include_peers=True):
+def build_live_payload(date_from, date_to, brgy_obj=None, include_peers=True, include_forecast=True):
     deliveries = WasteDelivery.objects.filter(date__range=[date_from, date_to])
     pickups = PickupStatus.objects.filter(schedule__date__range=[date_from, date_to])
     reports = GarbageReport.objects.filter(created_at__date__range=[date_from, date_to])
@@ -224,7 +224,7 @@ def build_live_payload(date_from, date_to, brgy_obj=None, include_peers=True):
     severity_order = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1}
     active_hotspots.sort(key=lambda x: (severity_order.get(x['severity'].lower(), 0), x['reports_in_range']), reverse=True)
 
-    return {
+    payload = {
         'scope': 'barangay' if brgy_obj else 'global',
         'barangay_id': brgy_obj.pk if brgy_obj else None,
         'peers_included': include_peers,
@@ -233,8 +233,10 @@ def build_live_payload(date_from, date_to, brgy_obj=None, include_peers=True):
         'incidents_over_time': incidents, 'issue_types': issue_types,
         'weight_over_time': weight_over_time,
         'hotspots': active_hotspots,
-        'forecast': forecast_weight(brgy_obj),
     }
+    if include_forecast:
+        payload['forecast'] = forecast_weight(brgy_obj)
+    return payload
 
 
 from forecasting.service import get_waste_forecast, forecast_weight_heuristic
@@ -245,7 +247,11 @@ def forecast_weight(brgy_obj=None, lookback=30, horizon=7, min_span=14, min_acti
     Forecasting entry point: delegates to WasteWatch forecasting service (Ridge Regression
     with time-based conformal 80% intervals, tiered fallback to weekday-adjusted heuristic).
     """
-    return get_waste_forecast(brgy_obj=brgy_obj, lookback=max(45, lookback), horizon=horizon)
+    try:
+        return get_waste_forecast(brgy_obj=brgy_obj, lookback=max(45, lookback), horizon=horizon)
+    except Exception:
+        logger.exception('Weight forecast failed')
+        return {'sufficient': False, 'reason': 'service_unavailable', 'is_barangay': brgy_obj is not None}
 
 
 from watcher.stop_validation_utils import is_schedule_today, haversine_m, COLLECTION_RADIUS_M

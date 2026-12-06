@@ -122,6 +122,5 @@ export function toGlobal(d) {
     hotspots: mappedProblematic,
     trucks: mappedTrucks,
     issueTrends,
-    forecast: d.forecast || { sufficient: false, reason: 'no_data' },
   }
 }
