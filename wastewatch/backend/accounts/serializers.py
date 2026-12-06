@@ -14,7 +14,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from .models import User, Barangay, UserRole, BarangayEstablishment
 from .permissions import is_admin_user
-from .validators import normalize_ph_phone
+from .validators import clean_phone_change, ensure_phone_available, normalize_ph_phone
 
 
 # ---------------------------------------------------------------------------
@@ -69,6 +69,11 @@ class UserSerializer(serializers.ModelSerializer):
             'points', 'is_suspended', 'suspension_overrides',
             'email_verified', 'email_verified_at', 'is_staff', 'is_superuser',
         ]
+
+    def validate_phone_number(self, value):
+        if self.instance is None:
+            return clean_phone_change(value)
+        return clean_phone_change(value, self.instance.phone_number, self.instance.pk)
 
     def get_points(self, obj):
         request = self.context.get('request')
@@ -132,6 +137,11 @@ class AdminUserSerializer(serializers.ModelSerializer):
             'points', 'is_suspended', 'suspension_overrides'
         ]
         read_only_fields = ['created_at', 'points', 'is_suspended', 'suspension_overrides']
+
+    def validate_phone_number(self, value):
+        if self.instance is None:
+            return clean_phone_change(value)
+        return clean_phone_change(value, self.instance.phone_number, self.instance.pk)
 
     def get_points(self, obj):
         request = self.context.get('request')
@@ -359,9 +369,8 @@ class RegisterSerializer(serializers.Serializer):
 
     def validate_phone_number(self, value):
         normalized = normalize_ph_phone(value)
-        # Check if phone number is already registered
-        if normalized and User.objects.filter(phone_number=normalized).exists():
-            raise serializers.ValidationError('This mobile number is already registered to an account.')
+        if normalized:
+            ensure_phone_available(normalized)
         return normalized
 
     def validate_accept_terms(self, value):

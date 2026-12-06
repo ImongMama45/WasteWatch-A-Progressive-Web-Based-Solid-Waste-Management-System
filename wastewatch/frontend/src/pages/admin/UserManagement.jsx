@@ -48,6 +48,7 @@ const EMPTY_FORM = {
   last_name: '',
   username: '',
   email: '',
+  phone_number: '',
   password: '',
   password2: '',
   role: 'citizen',
@@ -131,6 +132,7 @@ function UserModal({ user, onSave, onClose, barangays, dumpsites, initialSecretP
     last_name: user.last_name || '',
     username: user.username || '',
     email: user.email || '',
+    phone_number: user.phone_number || '',
     password: '',
     password2: '',
     role: user.role || 'citizen',
@@ -227,6 +229,10 @@ function UserModal({ user, onSave, onClose, barangays, dumpsites, initialSecretP
       if (payload.role !== 'citizen') payload.employee_type = ''
       payload.full_name = `${form.first_name} ${form.last_name}`.trim()
       delete payload.password2
+      // On edit, send the number only when changed so the stored value is left alone.
+      if (isEdit && payload.phone_number === (user.phone_number || '')) {
+        delete payload.phone_number
+      }
       if (isEdit && !payload.password) {
         delete payload.password
       }
@@ -435,6 +441,20 @@ function UserModal({ user, onSave, onClose, barangays, dumpsites, initialSecretP
                 style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border, #cbd5e1)', background: 'var(--surface-2, #f8fafc)', color: 'var(--text)' }}
               />
             </div>
+          </div>
+
+          <div style={{ marginBottom: 12 }}>
+            <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: 4 }}>Mobile Number (Optional)</label>
+            <input
+              className="form-input"
+              type="tel"
+              name="phone_number"
+              maxLength={20}
+              value={form.phone_number}
+              onChange={e => set('phone_number', e.target.value)}
+              placeholder="09XXXXXXXXX"
+              style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border, #cbd5e1)', background: 'var(--surface-2, #f8fafc)', color: 'var(--text)' }}
+            />
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 }}>

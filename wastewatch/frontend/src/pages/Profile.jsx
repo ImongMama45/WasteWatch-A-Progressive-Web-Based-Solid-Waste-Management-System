@@ -25,6 +25,7 @@ import DashboardLayout from '../components/DashboardLayout'
 import BarangaySelect from '../components/BarangaySelect'
 import { ICONS } from '../api/navConfig'
 import { AppShellSkeleton } from '../components/ui/Skeleton'
+import { getApiErrorMessage } from '../utils/notificationHelpers'
 
 const STATUS_BADGE_STYLES = {
   PRESENT: { bg: '#dcfce7', color: '#166534', border: '#86efac', label: 'Present' },
@@ -85,6 +86,7 @@ export default function Profile() {
 
   const [isEditing, setIsEditing] = useState(false)
   const [toast, setToast] = useState(null)
+  const [saveError, setSaveError] = useState('')
 
   const [historyData, setHistoryData] = useState(null)
   const [historyLoading, setHistoryLoading] = useState(true)
@@ -193,22 +195,38 @@ export default function Profile() {
     }
   }
 
+  const nameChanged =
+    form.first_name !== (user.first_name || '') || form.last_name !== (user.last_name || '')
+
+  const usernameChanged = form.username !== (user.username || '')
+
   async function handleSaveProfile(e) {
     e.preventDefault()
     try {
       const payload = new FormData()
-      payload.append('first_name', form.first_name)
-      payload.append('last_name', form.last_name)
-      payload.append('username', form.username)
-      payload.append('full_name', `${form.first_name} ${form.last_name}`.trim())
+      // Name and username fields are sent only when edited, so saving something
+      // else neither requires them nor rebuilds full_name from empty values.
+      if (nameChanged) {
+        payload.append('first_name', form.first_name)
+        payload.append('last_name', form.last_name)
+        payload.append('full_name', `${form.first_name} ${form.last_name}`.trim())
+      }
+      if (usernameChanged) payload.append('username', form.username)
       if (form.barangay) payload.append('barangay', form.barangay)
       if (form.profile_pic) payload.append('profile_pic', form.profile_pic)
+      // Sent only when changed; an empty value removes the number.
+      if (form.phone !== (user.phone_number || '')) payload.append('phone_number', form.phone)
 
-      await updateUser(payload)
+      setSaveError('')
+      const saved = await updateUser(payload)
+      setForm((f) => ({ ...f, phone: saved.phone_number || '' }))
       setIsEditing(false)
       showToast('Profile updated successfully.')
-    } catch {
-      showToast('Failed to update profile.')
+    } catch (err) {
+      // Only a 400 carries a validation message; other bodies may be HTML.
+      setSaveError(err?.response?.status === 400
+        ? getApiErrorMessage(err, 'Failed to update profile.')
+        : 'Failed to update profile.')
     }
   }
 
@@ -454,7 +472,18 @@ export default function Profile() {
                 Personal Information
               </div>
               {!isEditing && (
-                <button className="btn btn-outline btn-sm" onClick={() => setIsEditing(true)}>
+                <button className="btn btn-outline btn-sm" onClick={() => {
+                  // Start from the stored values, not an earlier unsaved draft.
+                  setForm((f) => ({
+                    ...f,
+                    username: user.username || '',
+                    first_name: user.first_name || '',
+                    last_name: user.last_name || '',
+                    phone: user.phone_number || '',
+                  }))
+                  setSaveError('')
+                  setIsEditing(true)
+                }}>
                   Edit Profile
                 </button>
               )}
@@ -476,7 +505,7 @@ export default function Profile() {
                       className="form-input"
                       value={form.first_name}
                       onChange={(e) => setForm({ ...form, first_name: e.target.value })}
-                      required
+                      required={nameChanged}
                     />
                   </div>
                   <div>
@@ -485,7 +514,7 @@ export default function Profile() {
                       className="form-input"
                       value={form.last_name}
                       onChange={(e) => setForm({ ...form, last_name: e.target.value })}
-                      required
+                      required={nameChanged}
                     />
                   </div>
                   <div>
@@ -494,7 +523,7 @@ export default function Profile() {
                       className="form-input"
                       value={form.username}
                       onChange={(e) => setForm({ ...form, username: e.target.value })}
-                      required
+                      required={usernameChanged}
                     />
                   </div>
                   <div>
@@ -521,6 +550,10 @@ export default function Profile() {
                     <label className="form-label">Contact Number</label>
                     <input
                       className="form-input"
+                      type="tel"
+                      name="phone_number"
+                      maxLength={20}
+                      placeholder="09XXXXXXXXX"
                       value={form.phone}
                       onChange={(e) => setForm({ ...form, phone: e.target.value })}
                     />
@@ -537,6 +570,11 @@ export default function Profile() {
                     </div>
                   )}
                 </div>
+                {saveError && (
+                  <div role="alert" style={{ color: '#ef4444', fontSize: 13, marginBottom: 12, whiteSpace: 'pre-line' }}>
+                    {saveError}
+                  </div>
+                )}
                 <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
                   <button
                     type="button"
@@ -570,7 +608,7 @@ export default function Profile() {
                 </div>
                 <div className="info-row">
                   <div className="info-label">Contact Number</div>
-                  <div className="info-value">{form.phone || 'Not provided'}</div>
+                  <div className="info-value">{user.phone_number || 'Not provided'}</div>
                 </div>
                 {(role === 'brgy_official' || role === 'watcher' || role === 'citizen') && (
                   <div className="info-row">

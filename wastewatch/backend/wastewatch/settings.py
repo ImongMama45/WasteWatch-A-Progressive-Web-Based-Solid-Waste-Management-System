@@ -11,6 +11,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 import os
 from dotenv import load_dotenv
 
+from sms.config import parse_allowlist, parse_sandbox_only, parse_sms_enabled
+
 # Load environment variables from .env file
 load_dotenv(BASE_DIR / '.env')
 
@@ -331,3 +333,10 @@ PASSWORD_RESET_TIMEOUT = 3600  # 1 hour
 # Sanitation Team Architecture Feature Flag
 # ---------------------------------------------------------------------------
 ENABLE_SANITATION_TEAMS = os.environ.get('ENABLE_SANITATION_TEAMS', 'True').lower() in ('true', '1', 'yes')
+
+# ---------------------------------------------------------------------------
+# SMS (Stage 1 foundation: no gateway client can transmit)
+# ---------------------------------------------------------------------------
+SMS_ENABLED = parse_sms_enabled(os.environ.get('SMS_ENABLED'))
+SMS_SANDBOX_ALLOWLIST_ONLY = parse_sandbox_only(os.environ.get('SMS_SANDBOX_ALLOWLIST_ONLY'))
+SMS_SANDBOX_ALLOWLIST = parse_allowlist(os.environ.get('SMS_SANDBOX_ALLOWLIST'))

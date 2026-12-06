@@ -257,6 +257,9 @@ def user_to_dict(user):
     data = {
         'id':            user.id,
         'full_name':     user.full_name or '',
+        'username':      user.username or '',
+        'first_name':    user.first_name or '',
+        'last_name':     user.last_name or '',
         'email':         user.email or '',
         'role':          user.role,
         'employee_type': user.employee_type or '',
